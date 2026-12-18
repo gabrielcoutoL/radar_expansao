@@ -29,6 +29,9 @@ ANO_INICIAL_POP = int(os.getenv("ANO_INICIAL_POP", "2024"))
 ANO_INICIAL_PIB = int(os.getenv("ANO_INICIAL_PIB", "2018"))
 DATA_INICIAL_MACRO = date.fromisoformat(os.getenv("DATA_INICIAL_MACRO", "2020-01-01"))
 JANELA_BCB_ANOS = 5  # a API aceita no máximo 10 anos por chamada em séries diárias
+BCB_SOBREPOSICAO_DIAS = (
+    7  # incremental: volta 7 dias para nunca pedir um intervalo sem dado
+)
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 
@@ -36,12 +39,15 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 RECURSOS_LOCALIDADES = ("regioes", "estados", "municipios")
 
 # IBGE Agregados municipais: lote = 1 tabela × 1 período × 1 UF (spec §5.1)
+# "indicador_controle": indicador da silver usado pelo modo incremental para saber
+# quais lotes (ano, UF) já foram carregados.
 AGREGADOS_MUNICIPAIS = (
     {
         "nome": "populacao_estimada",
         "tabela": "6579",
         "variaveis": "9324",
         "periodo_inicial": ANO_INICIAL_POP,
+        "indicador_controle": "POP_EST",
         "validar_total_brasil": True,  # chamada extra com N1[all] para a validação Q2
     },
     {
@@ -49,6 +55,7 @@ AGREGADOS_MUNICIPAIS = (
         "tabela": "4709",
         "variaveis": "93|10605",
         "periodo_inicial": 2022,
+        "indicador_controle": "POP_CENSO",
         "validar_total_brasil": False,
     },
     {
@@ -56,6 +63,7 @@ AGREGADOS_MUNICIPAIS = (
         "tabela": "5938",
         "variaveis": "37",
         "periodo_inicial": ANO_INICIAL_PIB,
+        "indicador_controle": "PIB",
         "validar_total_brasil": False,
     },
 )
@@ -67,7 +75,11 @@ IPCA = {
     "variaveis": "63|2265",
     "classificacao": "315[7169]",
     "periodo_inicial": 202001,
+    "indicador_controle": "IPCA_MES",
 }
+
+# Total Brasil da população (nível N1), usado na validação Q2
+INDICADOR_TOTAL_BRASIL = "POP_EST_BR"
 
 # Banco Central SGS: código da série -> indicador
 SERIES_BCB = {

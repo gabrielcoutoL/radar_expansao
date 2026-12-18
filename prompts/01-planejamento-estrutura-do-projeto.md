@@ -1,7 +1,7 @@
 # 01 — Planejamento: estrutura do projeto (PRD, spec e agents)
 
 - **Data:** 16/12/2026
-- **Ferramenta / modelo:** Claude Opus 5.5 (chat no claude.ai)
+- **Ferramenta / modelo:** Claude Opus 5.5
 - **Etapa do projeto:** 1 — Planejamento
 
 ## Prompt
@@ -48,9 +48,8 @@ Requisitos
 
 ## O que eu ajustei e por quê
 
-- _(preencher: o que revisei, mudei ou descartei nos documentos e o motivo)_
+- Ajustes pontuais nos documentos md. Principalmente no prd.md na definição dos critérios para ranqueamento das cidades.
 
 ## Aprendizado
 
 - Conferir os períodos disponíveis na API antes de definir critérios evitou um erro de metodologia: o crescimento entre 2021 e 2024 mistura duas bases diferentes de estimativa.
-- _(preencher)_

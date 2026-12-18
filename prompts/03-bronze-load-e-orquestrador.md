@@ -1,7 +1,7 @@
 # 03 — Bronze: gravação no banco e orquestrador
 
 - **Data:** 17/12/2026
-- **Ferramenta / modelo:** Claude Opus 5.5 (chat no claude.ai)
+- **Ferramenta / modelo:** Claude Opus 5.5
 - **Etapa do projeto:** 3 — Bronze (carga)
 
 ## Prompt
@@ -41,9 +41,8 @@ Requisitos
 
 ## O que eu ajustei e por quê
 
-- _(preencher depois de rodar contra o Supabase e as APIs reais)_
+- Ajuste na forma de realizar a conexão no banco, onde a IA sugeriu utilizar a connection string do Supabase via IPV6 e o correto é utilizar via session pooler.
 
 ## Aprendizado
 
 - Garantir regras importantes no banco (triggers), e não só por convenção.
-- _(preencher)_

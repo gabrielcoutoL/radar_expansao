@@ -1,7 +1,7 @@
 # 02 — Ingestão: extração das APIs do IBGE e do Banco Central
 
 - **Data:** 16/12/2026 e 17/12/2026
-- **Ferramenta / modelo:** Claude Opus 5.5 (chat no claude.ai)
+- **Ferramenta / modelo:** Claude Opus 5.5
 - **Etapa do projeto:** 2 — Exploração e 3 — Bronze (extração)
 
 ## Prompt
@@ -49,10 +49,8 @@ buscam e devolvem o registro no formato da bronze: não gravam nem transformam o
 - Tirei as URLs das APIs do `.env` e deixei como constantes, porque não são segredo.
 - Troquei o `extend` por um registro por chamada: cada resposta vira uma linha na bronze.
 - Mantive uma sessão HTTP por recurso, em vez de uma sessão por chamada.
-- _(preencher: outros ajustes feitos ao testar)_
 
 ## Aprendizado
 
 - `timeout=(conexão, leitura)`: a leitura conta o tempo entre pedaços da resposta, não o tempo total.
 - `= None` é o que torna o argumento opcional; a dica de tipo não obriga nada.
-- _(preencher)_

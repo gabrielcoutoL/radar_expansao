@@ -2,7 +2,8 @@
 
 | | |
 |---|---|
-| **Versão** | 0.1 — 16/12/2026 |
+| **Versão** | 0.3 — 18/12/2026 |
+| **Responsável** | Gabriel Lauar |
 | **Documentos relacionados** | [prd.md](prd.md) (o quê e por quê) · [agents.md](agents.md) (regras para a IA) |
 
 > O PRD define **o que** o produto entrega. Este documento define **como** é construído. Toda mudança no modelo de dados, nos endpoints ou nas regras de transformação precisa ser registrada aqui antes (ou junto) da mudança no código.
@@ -12,6 +13,8 @@
 ## 1. Visão geral
 
 Pipeline em Python que lê duas APIs públicas (IBGE e Banco Central), grava a resposta bruta num PostgreSQL (Supabase), transforma em camadas **bronze → silver → gold** e serve a gold num dashboard Streamlit. O n8n agenda e dispara a atualização semanal.
+
+> O enunciado chama a solução de *Lakehouse*. Na prática é uma arquitetura **medallion sobre PostgreSQL**: não há object storage nem formato de tabela aberto (Delta/Iceberg). A separação em camadas e as regras entre elas são as mesmas.
 
 ---
 
@@ -26,7 +29,7 @@ flowchart LR
 
     subgraph Orquestracao["Orquestração"]
         N8N["n8n<br/>agendamento semanal"]
-        GHA["GitHub Actions<br/>python -m src.pipeline"]
+        GHA["GitHub Actions<br/>python src/pipeline.py"]
     end
 
     subgraph Supabase["Supabase · PostgreSQL"]
@@ -65,7 +68,8 @@ flowchart LR
 | Item | Escolha |
 |---|---|
 | Linguagem | Python 3.12 |
-| Bibliotecas | `requests`, `pandas`, `SQLAlchemy`, `psycopg2-binary`, `python-dotenv`, `streamlit`, `plotly`, `pytest` (versões fixadas no `requirements.txt`) |
+| Bibliotecas | `requests`, `pandas`, `SQLAlchemy`, `psycopg[binary]` (driver psycopg 3, explícito na URL do engine), `python-dotenv`, `streamlit`, `plotly`, `pytest` |
+| Dependências | `uv` (`pyproject.toml` + `uv.lock`); `requirements.txt` exportado do lock para o GitHub Actions e o Streamlit Cloud |
 | Banco | Supabase (PostgreSQL gerenciado, plano gratuito), schemas `bronze`, `silver`, `gold` |
 | Execução agendada | GitHub Actions (`.github/workflows/pipeline.yml`), disparado pelo n8n |
 | Orquestração | n8n (self-hosted via Docker ou n8n Cloud — o workflow é o mesmo) |
@@ -78,11 +82,12 @@ flowchart LR
 
 ### 4.1 Indicadores (fonte da verdade dos códigos)
 
-Esta tabela é replicada no seed `sql/seeds/dim_indicador.sql`. **Nenhum código de agregado, variável ou série pode ser usado no código sem estar aqui.**
+Esta tabela é replicada no seed `sql/seeds/02_dim_indicador.sql`, e é de lá que a silver lê o mapeamento. **Nenhum código de agregado, variável ou série pode ser usado no código sem estar aqui.**
 
 | `cod_indicador` | Descrição | Fonte | Tabela / série | Variável · classificação | Unidade | Periodicidade | Nível |
 |---|---|---|---|---|---|---|---|
 | `POP_EST` | População residente estimada | IBGE Agregados | 6579 | 9324 | pessoas | anual | município |
+| `POP_EST_BR` | População residente estimada (total Brasil, para a validação Q2) | IBGE Agregados | 6579 | 9324 | pessoas | anual | Brasil |
 | `POP_CENSO` | População residente (Censo 2022) | IBGE Agregados | 4709 | 93 | pessoas | censo (2022) | município |
 | `TX_CRESC_CENSO` | Taxa de crescimento geométrico anual 2010–2022 | IBGE Agregados | 4709 | 10605 | % a.a. | censo (2022) | município |
 | `PIB` | PIB a preços correntes | IBGE Agregados | 5938 | 37 | mil R$ | anual | município |
@@ -170,7 +175,13 @@ Resposta: `[{"data": "02/01/2025", "valor": "12.25"}, ...]` — data em `dd/MM/a
 | Números chegam como texto. | Converter para `numeric` na silver (ponto como separador decimal nas duas APIs). |
 | Séries diárias do BCB exigem datas e aceitam no máximo 10 anos por chamada. | Sempre enviar datas; quebrar em janelas de até 5 anos. |
 | Municípios criados recentemente podem vir com campos hierárquicos nulos (ex.: `microrregiao`). | Acessar campos aninhados com segurança; a UF é derivada dos 2 primeiros dígitos do código do município. |
-| O IBGE não informa quais municípios são capitais. | Seed `sql/seeds/capitais.sql` com os 27 códigos, conferidos na API de Localidades. |
+| O IBGE não informa quais municípios são capitais. | Seed `sql/seeds/03_ref_capitais.sql` (tabela `silver.ref_capitais`) com os 27 códigos, conferidos na bronze pelo par nome + UF. |
+| O código da localidade vem como **texto** nos Agregados (`"1100015"`) e como **inteiro** nas Localidades. | Converter tudo para `integer` na silver; é a chave que conecta as fontes. |
+| 232 nomes de município se repetem entre UFs (ex.: Rio Branco-AC e Rio Branco-MT). | Join sempre por código, nunca por nome. O nome do Agregado (`"Cacoal - RO"`) não é usado: vem da `dim_municipio`. |
+| Boa Esperança do Norte (MT, 5101837) foi criado depois do Censo: sem `microrregiao`, sem Censo, sem PIB e com `"..."` na população de 2024. | Hierarquia pela `regiao-imediata`; fica fora do ranking por falta de dados (5.571 municípios na população × 5.570 no Censo e no PIB). |
+| O IPCA acumulado em 12 meses (variável 2265) vem `"..."` de jan a nov/2020, porque a tabela 7060 começa em jan/2020. | Valor nulo na silver; as variações de 12 meses do contexto macro ficam completas a partir de 2021. |
+| A unidade da variável 2265 vem vazia no payload. | A unidade vem sempre da `dim_indicador`, nunca do payload. |
+| Uma `serie` pode ter vários períodos (IPCA: 12) e uma resposta pode ter várias variáveis (Censo: 2). | O achatamento percorre todas as variáveis e todos os pares período/valor. |
 | A conexão direta do Supabase usa IPv6, e GitHub Actions/Streamlit Cloud só têm IPv4. | Usar a connection string do **pooler** (Supavisor) do Supabase. |
 
 ---
@@ -204,16 +215,17 @@ Total: ~290 chamadas, alguns minutos com a pausa entre chamadas.
 
 - A resposta é gravada **exatamente como veio** em `bronze.api_respostas.payload`. Nenhum filtro, renomeação ou conversão antes de gravar.
 - `hash_payload` = MD5 do JSON serializado com chaves ordenadas. A restrição `unique (url, hash_payload)` evita guardar de novo uma resposta idêntica.
-- `salvar_resposta()` retorna o `id` gravado ou, se a resposta já existia, o `id` existente. A silver processa todos os ids tocados na execução (assim, se uma execução anterior falhou na silver, a próxima corrige).
+- `salvar_resposta()` retorna o `id` gravado ou, se a resposta já existia, o `id` existente.
+- A bronze **não é apagada nem zerada** em nenhum modo: o modo completo chama todas as APIs de novo, mas uma resposta idêntica a uma já gravada não gera linha nova; uma resposta diferente (dado revisado) gera uma linha nova, e a silver passa a usar a mais recente.
 - A bronze é **append-only**: triggers no banco bloqueiam `UPDATE`, `DELETE` e `TRUNCATE` (§6.1).
 
 ### 5.4 Carga completa × incremental
 
 | Modo | Comando | O que busca |
 |---|---|---|
-| Completa | `python -m src.pipeline --modo completo` | Todos os lotes da §5.1 |
-| Incremental (padrão do agendamento) | `python -m src.pipeline --modo incremental` | Apenas lotes pendentes |
-| Reprocessar | `python -m src.pipeline --camadas silver,gold --reprocessar` | Nada: reconstrói silver e gold a partir da bronze |
+| Incremental (padrão) | `python src/pipeline.py` | Apenas lotes pendentes, comparando com a silver |
+| Completa | `python src/pipeline.py --modo completo` | Todos os lotes da §5.1 |
+| Só silver | `python src/pipeline.py --camadas silver` | Nada: reconstrói a silver a partir da bronze (registrada como `reprocessar`) |
 
 Algoritmo do modo incremental (a unidade de controle é o **lote**, não o ano, para que uma carga interrompida no meio seja completada na execução seguinte):
 
@@ -221,7 +233,8 @@ Algoritmo do modo incremental (a unidade de controle é o **lote**, não o ano, 
 IBGE municipal (POP_EST, PIB, POP_CENSO):
     periodos_api  = GET /agregados/{tabela}/periodos, filtrado pelo ano inicial
     lotes_api     = periodos_api × 27 UFs
-    lotes_banco   = pares (ano, cod_uf) com pelo menos um valor na silver para o indicador
+    lotes_banco   = pares (ano, cod_uf) que já têm linhas na silver para o indicador de controle
+    total Brasil  = anos de POP_EST_BR que faltam na silver
     pendentes     = lotes_api − lotes_banco
 
 IPCA:
@@ -229,7 +242,9 @@ IPCA:
     pendentes     = meses_api − meses na silver, agrupados por ano (1 chamada por ano)
 
 BCB:
-    data_inicial  = última data na silver + 1 dia  (ou DATA_INICIAL_MACRO se vazio)
+    data_inicial  = última data com valor na silver − 7 dias  (ou DATA_INICIAL_MACRO se vazio)
+                    a sobreposição evita pedir um intervalo sem dado (fim de semana, feriado)
+                    e captura revisões; o upsert da silver absorve a repetição
     data_final    = hoje
     janelas       = intervalos de até 5 anos
 
@@ -237,11 +252,11 @@ Localidades:
     sempre (3 chamadas); se o payload não mudou, a bronze não grava de novo
 ```
 
-Opção `--revisar-ultimo-periodo`: busca de novo o último período de cada indicador do IBGE para capturar revisões. Se o conteúdo mudou, o hash é diferente, a bronze guarda a nova versão e a silver atualiza.
+Revisões do IBGE: rodar `--modo completo` busca tudo de novo. Se algum conteúdo mudou, o hash é diferente, a bronze guarda a nova versão e a silver atualiza.
 
 ### 5.5 Registro de execuções
 
-Cada execução grava **uma linha ao final** (sucesso ou falha) em `bronze.execucoes`, também append-only. Se qualquer lote falhar após as tentativas, a execução termina com status `falha`, a gold **não** é recalculada (a versão anterior continua no ar) e o processo sai com código ≠ 0.
+Cada execução grava **uma linha ao final** (sucesso ou falha) em `bronze.execucoes`, também append-only. Se qualquer lote falhar após as tentativas, ou se a silver não passar em Q1–Q3, a execução termina com status `falha`, a gold **não** é recalculada (a versão anterior continua no ar) e o processo sai com código ≠ 0.
 
 ---
 
@@ -315,15 +330,18 @@ erDiagram
     dim_calendario ||--o{ fato_indicador_macro : data
 ```
 
+DDL em `sql/ddl/02_silver.sql`; referências fixas em `sql/seeds/`. Toda tabela carregada da bronze tem `bronze_id bigint not null` (FK para `bronze.api_respostas`) e `carregado_em timestamptz`.
+
 **Dimensões**
 
 | Tabela | Colunas | Chave |
 |---|---|---|
-| `silver.dim_regiao` | `cod_regiao smallint`, `sigla_regiao varchar(2)`, `nome_regiao text`, `bronze_id bigint` | PK `cod_regiao` |
-| `silver.dim_uf` | `cod_uf smallint`, `sigla_uf char(2)` unique, `nome_uf text`, `cod_regiao smallint` FK, `bronze_id bigint` | PK `cod_uf` |
-| `silver.dim_municipio` | `cod_municipio integer` (7 dígitos), `nome_municipio text`, `cod_uf smallint` FK, `nome_regiao_imediata text`, `is_capital boolean`, `bronze_id bigint` | PK `cod_municipio` |
+| `silver.dim_regiao` | `cod_regiao smallint`, `sigla_regiao varchar(2)`, `nome_regiao text` | PK `cod_regiao` |
+| `silver.dim_uf` | `cod_uf smallint`, `sigla_uf char(2)` unique, `nome_uf text`, `cod_regiao smallint` FK | PK `cod_uf` |
+| `silver.dim_municipio` | `cod_municipio integer` (7 dígitos), `nome_municipio text`, `cod_uf smallint` FK, `cod_regiao_imediata integer`, `nome_regiao_imediata text`, `is_capital boolean` | PK `cod_municipio` |
 | `silver.dim_calendario` | `data date`, `ano smallint`, `mes smallint`, `trimestre smallint`, `ano_mes integer` (AAAAMM), `inicio_mes date`, `nome_mes text`, `is_fim_de_semana boolean` | PK `data` (gerada de 2000-01-01 a 2035-12-31) |
-| `silver.dim_indicador` | `cod_indicador varchar(20)`, `nome_indicador text`, `fonte text`, `codigo_tabela text`, `codigo_variavel text`, `classificacao text`, `unidade text`, `periodicidade text`, `nivel text` | PK `cod_indicador` (seed da §4.1) |
+| `silver.dim_indicador` | `cod_indicador varchar(20)`, `nome_indicador text`, `fonte text`, `codigo_tabela text`, `codigo_variavel text`, `classificacao text`, `unidade text`, `periodicidade text` (`anual`, `censo`, `mensal`, `diaria`), `nivel text` (`municipio`, `brasil`) | PK `cod_indicador` (seed da §4.1) |
+| `silver.ref_capitais` | `cod_municipio integer`, `nome_municipio text`, `sigla_uf char(2)` | PK `cod_municipio` (seed com as 27 capitais) |
 
 **Fatos**
 
@@ -332,11 +350,13 @@ erDiagram
 | `silver.fato_indicador_municipal` | `cod_municipio integer` FK, `cod_indicador varchar(20)` FK, `ano smallint`, `valor numeric`, `bronze_id bigint` FK → `bronze.api_respostas(id)`, `carregado_em timestamptz` | PK `(cod_municipio, cod_indicador, ano)` |
 | `silver.fato_indicador_macro` | `data date` FK → `dim_calendario`, `cod_indicador varchar(20)` FK, `valor numeric`, `bronze_id bigint` FK, `carregado_em timestamptz` | PK `(data, cod_indicador)` |
 
-Indicadores mensais (IPCA) usam `data` = primeiro dia do mês.
+- Nível N6 (município) vai para o fato municipal; nível N1 (Brasil) vai para o fato macro.
+- No fato macro, indicadores mensais usam `data` = dia 1 do mês; anuais (`POP_EST_BR`), 1º de janeiro.
+- Valor ausente na fonte vira linha com `valor` nulo (não é descartada): fica registrado que a fonte não publicou o dado.
 
 **View de controle**
 
-`silver.vw_ultimo_periodo` — último período salvo por indicador (`cod_indicador`, `ultimo_ano`, `ultima_data`). Usada pelo n8n e pelo modo incremental.
+`silver.vw_ultimo_periodo` — último período **com valor** por indicador (`cod_indicador`, `ultimo_ano`, `ultima_data`). Usada pelo n8n.
 
 ### 6.3 Gold
 
@@ -356,16 +376,16 @@ Cada tabela responde a perguntas do PRD:
 | `cod_municipio`, `nome_municipio`, `sigla_uf`, `nome_uf`, `nome_regiao`, `is_capital` | — | Atributos das dimensões |
 | `populacao` | `integer` | `POP_EST` do último ano completo |
 | `ano_populacao` | `smallint` | Ano da população |
-| `faixa_porte` | `text` | `< 50 mil`, `50–100 mil`, `100–500 mil`, `> 500 mil` |
+| `faixa_porte` | `text` | `< 50 mil`, `50 a 100 mil`, `100 a 500 mil`, `> 500 mil` |
 | `pib_mil_reais` | `numeric` | `PIB` do último ano completo |
 | `ano_pib` | `smallint` | Ano do PIB |
 | `ano_pop_per_capita` | `smallint` | Ano da população usada no denominador |
 | `pib_per_capita_reais` | `numeric(14,2)` | PIB per capita |
 | `pib_per_capita_uf_reais` | `numeric(14,2)` | PIB per capita do estado (soma PIB ÷ soma população) |
 | `is_acima_media_uf` | `boolean` | PIB per capita do município > o do estado |
-| `tx_cresc_pop_censo_aa_pct` | `numeric(6,3)` | Crescimento anual 2010–2022 (Censo) |
-| `tx_cresc_pop_recente_aa_pct` | `numeric(6,3)` | Crescimento anual entre a primeira estimativa pós-Censo (2024) e a mais recente — informativo |
-| `cagr_pib_5a_pct` | `numeric(6,3)` | Crescimento anual composto do PIB em 5 anos |
+| `tx_cresc_pop_censo_aa_pct` | `numeric(8,3)` | Crescimento anual 2010–2022 (Censo) |
+| `tx_cresc_pop_recente_aa_pct` | `numeric(8,3)` | Crescimento anual entre a primeira estimativa pós-Censo (2024) e a mais recente — informativo |
+| `cagr_pib_5a_pct` | `numeric(8,3)` | Crescimento anual composto do PIB em 5 anos |
 | `atualizado_em` | `timestamptz` | Data do cálculo |
 
 **`gold.ranking_expansao`** — uma linha por município elegível e recorte. PK `(escopo, cod_municipio)`.
@@ -396,7 +416,7 @@ Cada tabela responde a perguntas do PRD:
 | `leitura_geral` | `text` | `favoravel`, `neutro` ou `cautela` |
 | `atualizado_em` | `timestamptz` | Data do cálculo |
 
-**`gold.ranking_criterios`** (seed `sql/seeds/ranking_criterios.sql`, espelho do PRD §6.2)
+**`gold.ranking_criterios`** (seed `sql/seeds/05_ranking_criterios.sql`, espelho do PRD §6.2)
 
 | `cod_criterio` | `nome_criterio` | `coluna_indicador` | `peso` |
 |---|---|---|---|
@@ -407,7 +427,7 @@ Cada tabela responde a perguntas do PRD:
 
 Colunas extras: `direcao` (`maior_melhor`), `justificativa text`. Restrição: soma dos pesos = 1,00 (validada no pipeline).
 
-**`gold.parametros`** (seed `sql/seeds/parametros.sql`)
+**`gold.parametros`** (seed `sql/seeds/04_parametros.sql`)
 
 | `parametro` | `valor` | `grupo` | Uso |
 |---|---|---|---|
@@ -432,22 +452,22 @@ Colunas: `parametro text` PK, `valor text`, `grupo text`, `descricao text`.
 
 | Regra | Detalhe |
 |---|---|
-| Entrada | Respostas tocadas na execução (`execucao_id`). Com `--reprocessar`: a resposta mais recente de cada `url` da bronze inteira. |
-| Achatamento IBGE | Para cada `variavel → resultados → series`, gera uma linha por `localidade.id` + período (chave de `serie`) + valor. |
-| Mapeamento | `(tabela, variavel)` → `cod_indicador` via `silver.dim_indicador`. |
-| Nulos | `"-"`, `"..."`, `".."`, `"X"`, `""` → `NULL`. |
+| Entrada | A resposta mais recente de cada `url` da bronze inteira (`distinct on (url) … order by id desc`). Por isso a silver roda sozinha, sem depender da execução da bronze. |
+| Achatamento IBGE | Para cada `variavel → resultados → series`, gera uma linha por `localidade.id` + período (cada chave de `serie`) + valor. |
+| Mapeamento | `(tabela, variavel, nível)` → `cod_indicador` via `silver.dim_indicador`. Combinação sem indicador cadastrado interrompe a carga com erro. |
+| Nulos | `"-"`, `"..."`, `".."`, `"X"`, `""` → `NULL`. Qualquer outro texto não numérico interrompe a carga com erro (formato novo na fonte). |
 | Tipos | Códigos de município → `integer` (7 dígitos); valores → `numeric`; ano → `smallint`; período `AAAAMM` → `date` (dia 1); datas BCB `dd/MM/aaaa` → `date`. |
 | Padronização | `cod_uf = cod_municipio // 100000`; siglas em maiúsculas; nomes com espaços aparados. |
-| Localidades | Upsert nas dimensões; `is_capital` vem do seed de capitais. |
-| Deduplicação | Dentro do lote, mantém a última ocorrência por chave; no banco, `insert … on conflict (chave) do update` processando as respostas em ordem crescente de `id` (a versão mais nova vence). |
+| Localidades | Upsert nas dimensões; `is_capital` vem de `silver.ref_capitais`. |
+| Deduplicação | Entre respostas (ex.: janelas do BCB que se sobrepõem), mantém a linha do maior `bronze_id`. No banco, `insert … on conflict (chave) do update … where atual.bronze_id < novo.bronze_id`: só atualiza quando a resposta é mais nova, então rodar de novo não regrava nada. |
 | Linhagem | Toda linha carrega `bronze_id`. |
 | Transação | Cada etapa (dimensões, fato municipal, fato macro) roda numa transação; erro desfaz a etapa inteira. |
 
-Funções puras (testáveis sem banco): `achatar_agregado(payload) -> DataFrame`, `limpar_valor(texto) -> Decimal | None`, `converter_periodo(texto) -> date`, `achatar_sgs(payload) -> DataFrame`.
+Funções puras em `src/transformacao/parsers.py` (testáveis sem banco): `limpar_valor`, `converter_ano`, `converter_mes`, `converter_data_br`, `achatar_regioes`, `achatar_estados`, `achatar_municipios`, `achatar_agregado`, `achatar_sgs`. A carga fica em `silver.py`.
 
 ### 7.2 Silver → gold
 
-Scripts em `sql/gold/`, executados em ordem por `src/transformacao/gold.py`, todos numa única transação (a gold anterior só é substituída se tudo der certo):
+Scripts em `sql/gold/`, executados em ordem por `src/transformacao/gold.py`, todos numa única transação. Cada script faz `delete` + `insert` na sua tabela, e as validações Q5–Q7 rodam **antes do commit**: se alguma falhar, a transação é desfeita e a gold anterior continua no ar.
 
 1. `01_indicadores_municipio.sql`
 2. `02_ranking_expansao.sql`
@@ -471,10 +491,12 @@ Scripts em `sql/gold/`, executados em ordem por `src/transformacao/gold.py`, tod
 1. Elegíveis: `populacao` entre `pop_min` e `pop_max`; `is_capital = false` (se `excluir_capitais`); os quatro indicadores não nulos.
 2. Cada elegível é replicado nos dois recortes: `UF` (partição = `sigla_uf`) e `BR` (partição única).
 3. Nota de cada critério = `100 × percent_rank()` na partição, ordenando do pior para o melhor. Se a partição tiver um único município, a nota é 100.
-4. `nota_final = Σ peso × nota`, com os pesos lidos de `gold.ranking_criterios` (nunca fixos no SQL).
+4. `nota_final = Σ peso × nota`, com os pesos lidos de `gold.ranking_criterios` (nunca fixos no SQL), **arredondada a 2 casas antes de ordenar**.
 5. `posicao = row_number()` por partição, ordenando por `nota_final desc, populacao desc`.
 
-Trecho de referência:
+O arredondamento antes de ordenar é necessário porque `percent_rank()` devolve ponto flutuante: duas notas matematicamente iguais podiam diferir na 14ª casa decimal e furar o desempate por população. Foi encontrado ao conferir o ranking contra um recálculo independente em pandas.
+
+Trecho de referência (versão completa em `sql/gold/02_ranking_expansao.sql`):
 
 ```sql
 -- "elegiveis" é uma CTE anterior com os filtros do passo 1 aplicados sobre gold.indicadores_municipio
@@ -504,6 +526,7 @@ select n.*,
        round((p.p_renda * nota_renda + p.p_mercado * nota_mercado
             + p.p_crescimento * nota_crescimento + p.p_dinamismo * nota_dinamismo)::numeric, 2) as nota_final
 from notas n cross join pesos p;
+-- depois: row_number() over (partition by escopo, particao order by nota_final desc, populacao desc)
 ```
 
 **Contexto macro**
@@ -516,7 +539,7 @@ from notas n cross join pesos p;
 | `sinal_selic` | `var_selic_12m_pp ≤ −limiar_selic_pp` → favorável; `≥ +limiar` → desfavorável; senão neutro. |
 | `sinal_cambio` | `var_dolar_12m_pct ≤ −limiar_dolar_pct` → favorável; `≥ +limiar` → desfavorável; senão neutro. |
 | `sinal_ipca` | `var_ipca_12m_3m_pp ≤ −limiar_ipca_pp` → favorável; `≥ +limiar` → desfavorável; senão neutro. Usa o último mês com IPCA divulgado. |
-| `leitura_geral` | 2 ou mais sinais favoráveis → `favoravel`; 2 ou mais desfavoráveis → `cautela`; senão `neutro`. |
+| `leitura_geral` | 2 ou mais sinais favoráveis → `favoravel`; 2 ou mais desfavoráveis → `cautela`; senão `neutro`. Nula enquanto algum sinal for nulo: com os dados atuais, a primeira leitura completa é de mar/2021 (12 meses de Selic e dólar e 3 meses de IPCA 12m, que só existe a partir de dez/2020). |
 
 O termômetro é uma heurística para orientar a conversa sobre o momento de investir; não altera o ranking.
 
@@ -524,16 +547,16 @@ O termômetro é uma heurística para orientar a conversa sobre o momento de inv
 
 ## 8. Qualidade de dados
 
-Executadas ao final de cada execução (`src/transformacao/qualidade.py`). Qualquer falha marca a execução como `falha`.
+Q1–Q3 e Q8 rodam ao final da silver; Q5–Q7 rodam dentro da transação da gold, antes do commit (`src/transformacao/qualidade.py`). Qualquer falha marca a execução como `falha`; na gold, também desfaz a gravação.
 
 | # | Validação | Regra |
 |---|---|---|
 | Q1 | Municípios | `count(dim_municipio)` = quantidade retornada pela API de Localidades |
-| Q2 | População total | Soma de `POP_EST` dos municípios no último ano = total Brasil (N1) da mesma tabela |
+| Q2 | População total | Para cada ano, soma de `POP_EST` dos municípios = `POP_EST_BR`, com diferença zero (conferido nos dados reais: 2024, 2025 e 2026 batem exatamente) |
 | Q3 | Cobertura | Último ano de `POP_EST` e `PIB` com ≥ `cobertura_minima` dos municípios |
-| Q4 | Linhagem | Zero linhas na silver com `bronze_id` nulo |
+| Q4 | Linhagem | Garantida pelo banco: `bronze_id` é `not null` com FK para a bronze |
 | Q5 | Pesos | Soma dos pesos em `gold.ranking_criterios` = 1,00 |
-| Q6 | Faixas | `nota_*` entre 0 e 100; `pib_per_capita_reais > 0` |
+| Q6 | Faixas | `nota_*` entre 0 e 100; `pib_per_capita_reais > 0`; ranking não vazio |
 | Q7 | Ranking | No recorte UF, no máximo um município por posição em cada UF |
 | Q8 | Nulos | Quantidade de nulos por indicador e ano registrada no log (alerta, não bloqueia) |
 
@@ -565,7 +588,7 @@ where r.escopo = 'UF' and r.sigla_uf = 'MG' and r.posicao = 1;
 
 O n8n decide **se** e **quando** rodar; o GitHub Actions roda o **mesmo** código Python usado localmente. Assim o workflow do n8n funciona tanto no n8n Cloud quanto self-hosted, sem precisar instalar Python no container do n8n, e não existe uma segunda implementação da ingestão dentro do n8n.
 
-Alternativa documentada: n8n self-hosted com Python no mesmo container, usando o nó *Execute Command* para chamar `python -m src.pipeline`.
+Alternativa documentada: n8n self-hosted com Python no mesmo container, usando o nó *Execute Command* para chamar `python src/pipeline.py`.
 
 ### 10.2 Workflow n8n (`n8n/radar_expansao.json`)
 
@@ -613,7 +636,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: >
-          python -m src.pipeline
+          python src/pipeline.py
           --modo ${{ inputs.modo }}
           --origem github_actions
           --origem-id "${{ inputs.origem_id }}"
@@ -668,7 +691,7 @@ LOG_LEVEL=INFO
 
 Banco:
 
-- Papel `leitor_dashboard` com `usage` no schema `gold` e `select` nas suas tabelas, sem acesso a bronze e silver. Criado pelo SQL Editor do Supabase; a senha **não** fica em `04_permissoes.sql`.
+- Papel `leitor_dashboard` com `usage` no schema `gold` e `select` nas suas tabelas, sem acesso a bronze e silver. Criado pelo SQL Editor do Supabase; a senha **não** fica em `04_permissoes.sql`. Esse script só aplica os `grant` se o papel já existir; senão, apenas avisa e segue.
 - Os schemas `bronze`, `silver` e `gold` não são expostos na API REST do Supabase.
 - O plano gratuito do Supabase tem limite de armazenamento e pode pausar projetos inativos (conferir as regras atuais). O volume estimado do projeto fica bem abaixo do limite.
 
@@ -681,26 +704,25 @@ Banco:
 ```bash
 git clone https://github.com/<usuario>/radar-expansao.git
 cd radar-expansao
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env               # preencher as connection strings
+uv sync                                      # cria o .venv com as dependências do uv.lock
+cp .env.example .env                         # preencher as connection strings
 
-python -m src.db --criar-estrutura          # executa sql/ddl/ e sql/seeds/
-python -m src.pipeline --modo completo      # carga inicial
-streamlit run src/app/streamlit_app.py      # dashboard local
+uv run src/db.py --criar-estrutura           # executa sql/ddl/ e depois sql/seeds/
+uv run src/pipeline.py --modo completo       # primeira carga: bronze + silver + gold
+uv run src/pipeline.py                       # dia a dia: bronze incremental + silver + gold
+uv run src/pipeline.py --camadas silver,gold # recalcula silver e gold sem chamar as APIs
+uv run src/pipeline.py --camadas gold        # só a gold, a partir da silver existente
+uv run streamlit run src/app/streamlit_app.py
 
-pytest                                      # testes
+uv run pytest                                # testes
 ```
 
-Opções do `src.pipeline`:
+Opções do `src/pipeline.py`:
 
 | Opção | Valores | Padrão |
 |---|---|---|
-| `--modo` | `completo`, `incremental` | `incremental` |
-| `--camadas` | combinação de `bronze,silver,gold` | todas |
-| `--reprocessar` | flag: reconstrói silver e gold a partir da bronze | desligado |
-| `--revisar-ultimo-periodo` | flag: busca de novo o último período do IBGE | desligado |
+| `--modo` | `incremental`, `completo` (vale para a bronze) | `incremental` |
+| `--camadas` | combinação de `bronze,silver,gold` | `bronze,silver,gold` |
 | `--origem` | `manual`, `github_actions`, `n8n` | `manual` |
 | `--origem-id` | texto | vazio |
 
@@ -710,11 +732,13 @@ Opções do `src.pipeline`:
 
 | Arquivo | O que cobre |
 |---|---|
-| `tests/test_ibge_parser.py` | Achatamento com fixtures reais (`tests/fixtures/*.json`), incluindo valores `"-"` e `"..."` |
-| `tests/test_bcb_parser.py` | Conversão de datas e valores; geração de janelas ≤ 5 anos |
-| `tests/test_lotes.py` | Cálculo de lotes pendentes no modo incremental |
-| `tests/test_cliente_http.py` | Repetição com espera em timeout e 5xx (com `requests` simulado) |
-| `tests/test_regras_gold.py` | Nota final do exemplo do PRD (74,0) e desempate por população |
+| `tests/test_parsers.py` | Funções puras da silver com trechos reais da bronze: marcadores de ausência, IPCA com 12 períodos e 11 `"..."`, Censo com 2 variáveis e taxa negativa, município sem `microrregiao`, datas do BCB e janelas ≤ 5 anos |
+| `tests/test_cliente_http.py` (a fazer) | Repetição com espera em timeout e 5xx (com `requests` simulado) |
+| `tests/test_regras_gold.py` (a fazer) | Nota final do exemplo do PRD (74,0) e desempate por população |
+
+A gold foi conferida contra um recálculo independente em pandas, sobre uma silver sintética com casos de borda (capital dentro da faixa, UF com um único elegível, UF sem elegíveis, município sem PIB): ranking, notas, PIB per capita, CAGR e sinais macro idênticos (diferença máxima de 0,01 por arredondamento).
+
+`tests/conftest.py` coloca `src/` no caminho de importação.
 
 Os testes não chamam as APIs reais nem o banco de produção.
 
@@ -731,6 +755,11 @@ Os testes não chamam as APIs reais nem o banco de produção.
 | D5 | n8n orquestra, GitHub Actions executa | Mesmo código em execução manual e agendada; funciona com n8n Cloud ou self-hosted. |
 | D6 | Gold como tabelas recalculadas a cada execução, numa transação | Volume pequeno; o dashboard lê tabelas prontas e nunca vê um estado intermediário. |
 | D7 | Bronze append-only com deduplicação por hash e bloqueio por trigger | A regra "nunca apagar a bronze" fica garantida pelo banco, não só por convenção. |
+| D8 | Silver reconstruída a cada execução a partir da última resposta de cada URL, com upsert condicionado ao `bronze_id` | Roda sozinha, é idempotente e o volume é pequeno (~65 mil linhas). Evita controlar quais respostas já foram processadas. |
+| D9 | Nível N1 (Brasil) no fato macro, inclusive o total da população (`POP_EST_BR`) | Mantém o fato municipal só com municípios (FK para `dim_municipio`) e deixa a validação Q2 em SQL simples. |
+| D10 | Incremental do BCB com 7 dias de sobreposição | Nunca pede intervalo vazio (fim de semana, feriado, dado ainda não publicado) e captura revisões; o upsert absorve a repetição. |
+| D11 | Validações da gold dentro da transação, antes do commit | Uma gold inválida nunca chega ao dashboard; a versão anterior continua no ar. |
+| D12 | Desempate pela nota exibida (2 casas) | Evita que resíduos de ponto flutuante decidam a ordem; o diretor vê notas iguais e entende o desempate por população. |
 
 ---
 
@@ -739,3 +768,5 @@ Os testes não chamam as APIs reais nem o banco de produção.
 | Versão | Data | Mudança |
 |---|---|---|
 | 0.1 | 16/12/2026 | Primeira versão |
+| 0.2 | 18/12/2026 | Driver psycopg 3 e `uv`; comandos `python src/...`; achados da exploração da bronze (§4.4); `POP_EST_BR` e `ref_capitais`; silver implementada (§6.2, §7.1); modo incremental com sobreposição no BCB; validações Q1–Q3 |
+| 0.3 | 18/12/2026 | Gold implementada (§6.3, §7.2): três tabelas de consumo, seeds de parâmetros e critérios, validações Q5–Q7 antes do commit, desempate pela nota arredondada, `04_permissoes.sql` condicional; camada `gold` no pipeline |

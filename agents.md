@@ -32,25 +32,34 @@ radar-expansao/
 ├── prompts/                   # registro dos prompts usados, um arquivo por prompt relevante
 ├── sql/
 │   ├── ddl/                   # criação de schemas, tabelas, triggers e permissões (00_ a 04_)
-│   ├── seeds/                 # dados fixos: dim_indicador, capitais, ranking_criterios, parametros, calendário
-│   └── gold/                  # scripts que recalculam a gold, executados em ordem (01_ a 03_)
+│   ├── seeds/                 # dados fixos, executados depois do ddl: calendário, dim_indicador, capitais, parâmetros e critérios do ranking
+│   └── gold/                  # scripts que recalculam a gold (delete + insert), executados em ordem numa transação
 ├── src/
-│   ├── config.py              # leitura de variáveis de ambiente e constantes
-│   ├── db.py                  # conexão com o banco e criação da estrutura
+│   ├── db.py                  # conexão com o banco e criação da estrutura (ddl + seeds)
 │   ├── pipeline.py            # ponto de entrada (CLI): orquestra bronze → silver → gold
-│   ├── ingestao/              # SÓ busca nas APIs e grava na bronze (cliente_http, ibge, bcb, bronze)
-│   ├── transformacao/         # bronze → silver (pandas), execução dos SQL da gold, validações de qualidade
+│   ├── incremental.py         # consultas à silver que decidem quais lotes a bronze ainda precisa buscar
+│   ├── ingestao/              # SÓ busca nas APIs e grava na bronze
+│   │   ├── config.py          # URLs, códigos dos indicadores e variáveis do .env
+│   │   ├── cliente_http.py    # GET com timeout e retry
+│   │   ├── ibge.py / bcb.py   # extração por fonte
+│   │   └── bronze.py          # montagem do registro e gravação
+│   ├── transformacao/         # bronze → silver → gold
+│   │   ├── parsers.py         # funções puras (sem banco): achatar, limpar, converter
+│   │   ├── silver.py          # leitura da bronze e upsert na silver
+│   │   ├── gold.py            # executa sql/gold/ numa transação e valida antes do commit
+│   │   └── qualidade.py       # validações Q1–Q3 e Q8 (silver) e Q5–Q7 (gold)
 │   └── app/                   # Streamlit: streamlit_app.py, pages/, consultas.py
 ├── n8n/
 │   ├── radar_expansao.json    # workflow exportado (sem segredos)
 │   └── prints/                # evidências de execuções bem-sucedidas
 ├── tests/
-│   ├── fixtures/              # respostas reais das APIs salvas em JSON
-│   └── test_*.py
+│   ├── conftest.py            # coloca src/ no caminho de importação
+│   └── test_*.py              # usam trechos reais da bronze como fixtures
 ├── docs/img/                  # prints do dashboard para o README
 ├── .github/workflows/
 │   └── pipeline.yml           # executado via workflow_dispatch pelo n8n
-├── requirements.txt
+├── pyproject.toml / uv.lock   # dependências (uv)
+├── requirements.txt           # exportado do uv.lock para Actions e Streamlit Cloud
 ├── .env.example               # só placeholders
 └── .gitignore
 ```
@@ -77,6 +86,7 @@ Idioma: **português, sem acentos e sem cedilha** em identificadores (tabelas, c
 | Dimensões | `dim_<entidade>` no singular | `silver.dim_municipio` |
 | Fatos | `fato_<assunto>` | `silver.fato_indicador_municipal` |
 | Views | `vw_<assunto>` | `silver.vw_ultimo_periodo` |
+| Referências fixas (seed) | `ref_<assunto>` | `silver.ref_capitais` |
 | Tabelas da gold | nome de negócio | `gold.ranking_expansao` |
 | Colunas | `snake_case` | `nome_municipio` |
 | Códigos | `cod_` | `cod_municipio` (7 dígitos), `cod_uf` (2 dígitos) |
@@ -239,10 +249,13 @@ Um arquivo por prompt relevante, numerado na ordem em que foi usado. Modelo:
 ## 9. Comandos úteis
 
 ```bash
-python -m src.db --criar-estrutura                        # cria schemas, tabelas e seeds
-python -m src.pipeline --modo completo                    # carga inicial
-python -m src.pipeline --modo incremental                 # só o que é novo
-python -m src.pipeline --camadas silver,gold --reprocessar  # reconstrói a partir da bronze
-streamlit run src/app/streamlit_app.py                    # dashboard local
-pytest                                                    # testes
+uv run src/db.py --criar-estrutura              # cria schemas, tabelas e seeds (idempotente)
+uv run src/pipeline.py --modo completo          # primeira carga: bronze + silver + gold
+uv run src/pipeline.py                          # dia a dia: bronze incremental + silver + gold
+uv run src/pipeline.py --camadas silver,gold    # recalcula a partir da bronze existente
+uv run src/pipeline.py --camadas gold           # só a gold, a partir da silver existente
+uv run streamlit run src/app/streamlit_app.py   # dashboard local
+uv run pytest                                   # testes
+uv add <pacote>                                 # nova dependência (atualiza pyproject e uv.lock)
+uv export --format requirements-txt --no-hashes -o requirements.txt
 ```

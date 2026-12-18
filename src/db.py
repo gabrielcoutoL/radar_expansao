@@ -13,7 +13,8 @@ from ingestao.config import DATABASE_URL, LOG_LEVEL
 
 logger = logging.getLogger(__name__)
 
-PASTA_DDL = Path(__file__).resolve().parents[1] / "sql" / "ddl"
+PASTA_SQL = Path(__file__).resolve().parents[1] / "sql"
+PASTAS_ESTRUTURA = ("ddl", "seeds")  # nesta ordem: tabelas primeiro, dados fixos depois
 
 
 def criar_engine() -> Engine:
@@ -39,17 +40,16 @@ def testar_conexao(engine: Engine) -> None:
 
 
 def criar_estrutura(engine: Engine) -> None:
-    """Executa os arquivos de sql/ddl em ordem. Os scripts são idempotentes."""
-    arquivos = sorted(PASTA_DDL.glob("*.sql"))
+    """Executa sql/ddl e depois sql/seeds, cada pasta em ordem alfabética. Os scripts são idempotentes."""
+    for pasta in PASTAS_ESTRUTURA:
+        for arquivo in sorted((PASTA_SQL / pasta).glob("*.sql")):
+            sql = arquivo.read_text(encoding="utf-8")
 
-    for arquivo in arquivos:
-        sql = arquivo.read_text(encoding="utf-8")
+            with engine.begin() as conexao:
+                # no_parameters: o SQL vai direto ao driver, sem tratar ":" e "%" como parâmetros
+                conexao.execution_options(no_parameters=True).exec_driver_sql(sql)
 
-        with engine.begin() as conexao:
-            # no_parameters: o SQL vai direto ao driver, sem tratar ":" e "%" como parâmetros
-            conexao.execution_options(no_parameters=True).exec_driver_sql(sql)
-
-        logger.info("Executado %s", arquivo.name)
+            logger.info("Executado %s/%s", pasta, arquivo.name)
 
 
 if __name__ == "__main__":
@@ -61,7 +61,9 @@ if __name__ == "__main__":
         description="Utilitários do banco do Radar de Expansão"
     )
     parser.add_argument(
-        "--criar-estrutura", action="store_true", help="executa sql/ddl/*.sql"
+        "--criar-estrutura",
+        action="store_true",
+        help="executa sql/ddl/*.sql e depois sql/seeds/*.sql",
     )
     args = parser.parse_args()
 
