@@ -3,7 +3,6 @@
 | | |
 |---|---|
 | **Versão** | 0.5 — 19/12/2026 |
-| **Responsável** | Gabriel Lauar |
 | **Documentos relacionados** | [prd.md](prd.md) (o quê e por quê) · [agents.md](agents.md) (regras para a IA) |
 
 > O PRD define **o que** o produto entrega. Este documento define **como** é construído. Toda mudança no modelo de dados, nos endpoints ou nas regras de transformação precisa ser registrada aqui antes (ou junto) da mudança no código.
@@ -13,8 +12,6 @@
 ## 1. Visão geral
 
 Pipeline em Python que lê duas APIs públicas (IBGE e Banco Central), grava a resposta bruta num PostgreSQL (Supabase), transforma em camadas **bronze → silver → gold** e serve a gold num dashboard Streamlit. O n8n, rodando em Docker na máquina do desenvolvedor, agenda e dispara a atualização semanal.
-
-> O enunciado chama a solução de *Lakehouse*. Na prática é uma arquitetura **medallion sobre PostgreSQL**: não há object storage nem formato de tabela aberto (Delta/Iceberg). A separação em camadas e as regras entre elas são as mesmas.
 
 ---
 

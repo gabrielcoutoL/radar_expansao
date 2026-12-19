@@ -52,8 +52,7 @@ e o passo a passo do deploy.
 
 ## O que eu ajustei e por quê
 
-- _(preencher: o que mudei depois de abrir o app com os dados reais)_
-- _(preencher: link público do Streamlit Cloud e prints em docs/img/)_
+- Pedi pra IA ajustar um indicador errado na tabela e alterar um dos gráficos.
 
 ## Aprendizado
 
