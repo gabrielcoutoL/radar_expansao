@@ -1,0 +1,48 @@
+# Radar de Expansão: n8n + executor do pipeline.
+#
+# Subir:       docker compose -f n8n/docker-compose.yml up -d --build   (na raiz do repositório)
+# Editor:      http://localhost:5678
+# Logs:        docker compose -f n8n/docker-compose.yml logs -f pipeline
+# Parar:       docker compose -f n8n/docker-compose.yml down
+#
+# O n8n não executa o Python: a imagem oficial não tem gerenciador de pacotes e o nó Execute
+# Command rodaria dentro do container. Por isso o n8n chama o serviço "pipeline" por HTTP,
+# na rede interna do compose, e é esse container que roda src/pipeline.py com o seu código.
+
+name: radar-expansao
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.4.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"          # editor só acessível na sua máquina
+    environment:
+      - GENERIC_TIMEZONE=America/Sao_Paulo   # fuso do Schedule Trigger
+      - TZ=America/Sao_Paulo
+      - N8N_DIAGNOSTICS_ENABLED=false
+    volumes:
+      - n8n_dados:/home/node/.n8n      # workflows, credenciais e histórico de execuções
+    depends_on:
+      pipeline:
+        condition: service_healthy
+
+  pipeline:
+    build:
+      context: ..                      # raiz do repositório (precisa de pyproject.toml e uv.lock)
+      dockerfile: n8n/executor/Dockerfile
+    restart: unless-stopped
+    environment:
+      - TZ=America/Sao_Paulo
+    volumes:
+      - ..:/projeto:ro                 # código e .env da sua máquina, somente leitura
+    expose:
+      - "8000"                         # só na rede do compose: nenhuma porta aberta na máquina
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/saude')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  n8n_dados:

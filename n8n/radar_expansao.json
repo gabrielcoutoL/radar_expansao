@@ -1,0 +1,167 @@
+{
+  "name": "Radar de Expansão - atualização semanal",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Radar de Expansão\nToda segunda às 9h (ou no botão de teste), o n8n pede ao serviço **pipeline** que rode `src/pipeline.py` no modo **incremental**.\n\nO modo incremental compara os períodos disponíveis nas APIs com o último período salvo na silver e busca só o que é novo; depois recalcula silver e gold.\n\nSe o pipeline falhar (lote da API, validação da silver ou da gold), a execução termina em erro no n8n e a gold anterior continua no ar.",
+        "height": 300,
+        "width": 420
+      },
+      "id": "5e0c8f1a-6a2d-4b8e-9d0a-2f1c7b3e9a01",
+      "name": "Sobre este workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-520, -140]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "a1f3c2d4-1b5e-4c7a-8f9d-0e2b4c6d8f10",
+      "name": "Toda segunda às 9h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {},
+      "id": "b2e4d3c5-2c6f-4d8b-9a0e-1f3c5d7e9a21",
+      "name": "Executar manualmente",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://pipeline:8000/executar",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"modo\": \"incremental\",\n  \"camadas\": \"bronze,silver,gold\",\n  \"origem_id\": \"{{ $execution.id }}\"\n}",
+        "options": {
+          "timeout": 3600000
+        }
+      },
+      "id": "c3f5e4d6-3d7a-4e9c-8b1f-2a4d6e8f0b32",
+      "name": "Rodar pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 100]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d4a6f5e7-4e8b-4fad-9c2a-3b5e7f9a1c43",
+              "leftValue": "={{ $json.sucesso }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e5b7a6f8-5f9c-4abe-8d3b-4c6f8a0b2d54",
+      "name": "Pipeline OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [520, 100]
+    },
+    {
+      "parameters": {},
+      "id": "f6c8b7a9-6a0d-4bcf-9e4c-5d7a9b1c3e65",
+      "name": "Radar atualizado",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [780, 0]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'Pipeline falhou (código ' + $json.exit_code + '): ' + ($json.resumo.erros.length ? $json.resumo.erros.join(' | ') : $json.resumo.final) }}"
+      },
+      "id": "a7d9c8b0-7b1e-4cd0-8f5d-6e8b0c2d4f76",
+      "name": "Falha no pipeline",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [780, 200]
+    }
+  ],
+  "connections": {
+    "Toda segunda às 9h": {
+      "main": [
+        [
+          {
+            "node": "Rodar pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Executar manualmente": {
+      "main": [
+        [
+          {
+            "node": "Rodar pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rodar pipeline": {
+      "main": [
+        [
+          {
+            "node": "Pipeline OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pipeline OK?": {
+      "main": [
+        [
+          {
+            "node": "Radar atualizado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Falha no pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo"
+  },
+  "pinData": {},
+  "active": false
+}

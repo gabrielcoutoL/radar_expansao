@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Versão** | 0.3 — 18/12/2026 |
+| **Versão** | 0.5 — 19/12/2026 |
 | **Responsável** | Gabriel Lauar |
 | **Documentos relacionados** | [prd.md](prd.md) (o quê e por quê) · [agents.md](agents.md) (regras para a IA) |
 
@@ -12,7 +12,7 @@
 
 ## 1. Visão geral
 
-Pipeline em Python que lê duas APIs públicas (IBGE e Banco Central), grava a resposta bruta num PostgreSQL (Supabase), transforma em camadas **bronze → silver → gold** e serve a gold num dashboard Streamlit. O n8n agenda e dispara a atualização semanal.
+Pipeline em Python que lê duas APIs públicas (IBGE e Banco Central), grava a resposta bruta num PostgreSQL (Supabase), transforma em camadas **bronze → silver → gold** e serve a gold num dashboard Streamlit. O n8n, rodando em Docker na máquina do desenvolvedor, agenda e dispara a atualização semanal.
 
 > O enunciado chama a solução de *Lakehouse*. Na prática é uma arquitetura **medallion sobre PostgreSQL**: não há object storage nem formato de tabela aberto (Delta/Iceberg). A separação em camadas e as regras entre elas são as mesmas.
 
@@ -27,9 +27,9 @@ flowchart LR
         BCB["API Banco Central<br/>SGS"]
     end
 
-    subgraph Orquestracao["Orquestração"]
+    subgraph Docker["Docker Compose · máquina local"]
         N8N["n8n<br/>agendamento semanal"]
-        GHA["GitHub Actions<br/>python src/pipeline.py"]
+        EXE["executor<br/>python src/pipeline.py"]
     end
 
     subgraph Supabase["Supabase · PostgreSQL"]
@@ -40,15 +40,13 @@ flowchart LR
 
     APP["Streamlit Cloud<br/>dashboard"]
 
-    N8N -- "1. consulta último período" --> S
-    N8N -- "2. consulta períodos nas APIs" --> IBGE
-    N8N -- "2. consulta períodos nas APIs" --> BCB
-    N8N -- "3. dispara (workflow_dispatch)" --> GHA
-    GHA -- "4. busca só o que é novo" --> IBGE
-    GHA -- "4. busca só o que é novo" --> BCB
-    GHA -- "5. grava" --> B
-    B -- "6. achata, tipa, limpa" --> S
-    S -- "7. regras de negócio" --> G
+    N8N -- "1. POST /executar (HTTP interno)" --> EXE
+    EXE -- "2. compara com o último período da silver" --> S
+    EXE -- "3. busca só o que é novo" --> IBGE
+    EXE -- "3. busca só o que é novo" --> BCB
+    EXE -- "4. grava" --> B
+    B -- "5. achata, tipa, limpa" --> S
+    S -- "6. regras de negócio" --> G
     G -- "leitura" --> APP
 ```
 
@@ -59,7 +57,7 @@ flowchart LR
 | Silver | Achatar JSON, tipar, tratar nulos, padronizar códigos, deduplicar, modelo estrela | Python + `pandas` |
 | Gold | Tabelas de consumo que respondem às perguntas do PRD | SQL (scripts em `sql/gold/`) |
 | Consumo | Dashboard | Streamlit + Plotly |
-| Orquestração | Agendamento, checagem de novidade, disparo e acompanhamento | n8n + GitHub Actions |
+| Orquestração | Agendamento, disparo e acompanhamento; a checagem de novidade é o modo incremental do pipeline | n8n + executor (Docker Compose) |
 
 ---
 
@@ -69,10 +67,10 @@ flowchart LR
 |---|---|
 | Linguagem | Python 3.12 |
 | Bibliotecas | `requests`, `pandas`, `SQLAlchemy`, `psycopg[binary]` (driver psycopg 3, explícito na URL do engine), `python-dotenv`, `streamlit`, `plotly`, `pytest` |
-| Dependências | `uv` (`pyproject.toml` + `uv.lock`); `requirements.txt` exportado do lock para o GitHub Actions e o Streamlit Cloud |
+| Dependências | `uv` (`pyproject.toml` + `uv.lock`) para desenvolvimento e executor; `src/app/requirements.txt` só com o necessário para o dashboard no Streamlit Cloud |
 | Banco | Supabase (PostgreSQL gerenciado, plano gratuito), schemas `bronze`, `silver`, `gold` |
-| Execução agendada | GitHub Actions (`.github/workflows/pipeline.yml`), disparado pelo n8n |
-| Orquestração | n8n (self-hosted via Docker ou n8n Cloud — o workflow é o mesmo) |
+| Execução agendada | Container `pipeline` (executor HTTP) no mesmo Docker Compose do n8n (`n8n/docker-compose.yml`) |
+| Orquestração | n8n 3.x self-hosted em Docker (`docker.n8n.io/n8nio/n8n`, versão fixada no compose) |
 | Dashboard | Streamlit Community Cloud |
 | Versionamento | GitHub, commits no padrão do [agents.md](agents.md#7-padrão-de-commits) |
 
@@ -182,7 +180,7 @@ Resposta: `[{"data": "02/01/2025", "valor": "12.25"}, ...]` — data em `dd/MM/a
 | O IPCA acumulado em 12 meses (variável 2265) vem `"..."` de jan a nov/2020, porque a tabela 7060 começa em jan/2020. | Valor nulo na silver; as variações de 12 meses do contexto macro ficam completas a partir de 2021. |
 | A unidade da variável 2265 vem vazia no payload. | A unidade vem sempre da `dim_indicador`, nunca do payload. |
 | Uma `serie` pode ter vários períodos (IPCA: 12) e uma resposta pode ter várias variáveis (Censo: 2). | O achatamento percorre todas as variáveis e todos os pares período/valor. |
-| A conexão direta do Supabase usa IPv6, e GitHub Actions/Streamlit Cloud só têm IPv4. | Usar a connection string do **pooler** (Supavisor) do Supabase. |
+| A conexão direta do Supabase usa IPv6, e containers Docker e o Streamlit Cloud saem por IPv4. | Usar a connection string do **pooler** (Supavisor, *Session pooler*) do Supabase no `.env`. |
 
 ---
 
@@ -584,82 +582,113 @@ where r.escopo = 'UF' and r.sigla_uf = 'MG' and r.posicao = 1;
 
 ## 10. Automação
 
-### 10.1 Por que n8n + GitHub Actions
+### 10.1 Desenho
 
-O n8n decide **se** e **quando** rodar; o GitHub Actions roda o **mesmo** código Python usado localmente. Assim o workflow do n8n funciona tanto no n8n Cloud quanto self-hosted, sem precisar instalar Python no container do n8n, e não existe uma segunda implementação da ingestão dentro do n8n.
+O enunciado não exige deploy em nuvem: o n8n roda em Docker na máquina do desenvolvedor e aciona o pipeline ali mesmo. Um único `docker compose` sobe dois serviços:
 
-Alternativa documentada: n8n self-hosted com Python no mesmo container, usando o nó *Execute Command* para chamar `python src/pipeline.py`.
+| Serviço | Imagem | Papel |
+|---|---|---|
+| `n8n` | Oficial (`docker.n8n.io/n8nio/n8n`, versão fixada) | Agenda, dispara e mostra o histórico de execuções |
+| `pipeline` | `n8n/executor/Dockerfile` (Python 3.12 + `uv`) | Endpoint HTTP interno que roda `src/pipeline.py` |
+
+Por que não rodar o Python dentro do container do n8n:
+- **Imagem sem gerenciador de pacotes:** a imagem oficial do n8n (2.x em diante) é *hardened*, sem `apk`, então não dá para instalar Python nela de forma limpa.
+- **Execute Command roda no container:** o nó vem desabilitado por padrão e, mesmo habilitado, executa dentro do container do n8n, não na máquina.
+
+Com um executor separado, a imagem do n8n fica intacta, o Execute Command continua desligado e o mesmo `src/pipeline.py` roda manualmente ou agendado.
+
+Detalhes do executor (`n8n/executor/servidor.py`, só biblioteca padrão):
+- **Rotas:** `POST /executar` recebe `{"modo", "camadas", "origem_id"}` e valida cada campo por lista de valores permitidos. O comando é montado como lista de argumentos, sem shell. `GET /saude` responde ao *healthcheck*.
+- **Um pipeline por vez:** um pedido feito enquanto outro roda recebe `409`.
+- **Resposta:** `sucesso`, `exit_code`, duração, um resumo por camada (linhas `Bronze:`, `Validações da silver`, `Gold:`, `finalizada:` e erros) e as últimas 40 linhas do log.
+- **Acesso ao código:** o projeto é montado em `/projeto` como **somente leitura**, e o ambiente virtual fica em `/opt/venv`, dentro da imagem. O `.venv` do Windows não é tocado, e uma mudança de código vale na execução seguinte. Só é preciso reconstruir a imagem quando mudarem as dependências.
+- **Rede:** o executor só é acessível pela rede interna do compose (`expose`, sem porta publicada). O editor do n8n é publicado apenas em `127.0.0.1:5678`.
+
+A checagem "há dados novos?" é o **modo incremental** do pipeline (§5.4): ele compara os períodos das APIs com os lotes já presentes na silver e busca só o que falta. O resultado aparece no resumo devolvido ao n8n (`Bronze: N lotes buscados, … M lotes já carregados (pulados)`).
 
 ### 10.2 Workflow n8n (`n8n/radar_expansao.json`)
 
 | # | Nó | Configuração |
 |---|---|---|
-| 1 | Schedule Trigger | Toda segunda-feira, 07:00, fuso `America/Sao_Paulo` |
-| 2 | Postgres — último período | `select * from silver.vw_ultimo_periodo;` |
-| 3 | HTTP Request — períodos IBGE | `/api/v3/agregados/{6579,5938,7060}/periodos` |
-| 4 | HTTP Request — último valor BCB | `/dados/serie/bcdata.sgs.{432,10813}/dados/ultimos/1?formato=json` |
-| 5 | Code — compara | Gera a lista de indicadores com período ou data mais novos que o banco |
-| 6 | IF — tem novidade? | Não → Postgres insere em `bronze.execucoes` com status `sem_novidades` e encerra |
-| 7 | HTTP Request — dispara pipeline | `POST https://api.github.com/repos/{owner}/radar-expansao/actions/workflows/pipeline.yml/dispatches`, corpo `{"ref":"main","inputs":{"modo":"incremental","origem_id":"{{$execution.id}}"}}` |
-| 8 | Wait + Postgres (laço) | Espera 3 min e consulta `bronze.execucoes where origem_id = '{{$execution.id}}'`; repete até achar a linha ou até 10 tentativas |
-| 9 | Postgres — resumo | `select max(calculado_em), count(*) from gold.ranking_expansao;` |
-| 10 | Notificação (opcional) | E-mail ou Telegram com status, novidades e horário |
+| 1 | Schedule Trigger "Toda segunda às 9h" | Cron `0 9 * * 1`, fuso `America/Sao_Paulo` (`GENERIC_TIMEZONE` e configuração do workflow) |
+| 2 | Manual Trigger "Executar manualmente" | Para testes e para o print da execução |
+| 3 | HTTP Request "Rodar pipeline" | `POST http://pipeline:8000/executar` com `{"modo": "incremental", "camadas": "bronze,silver,gold", "origem_id": "{{ $execution.id }}"}`; timeout de 1 h |
+| 4 | IF "Pipeline OK?" | `$json.sucesso` é verdadeiro |
+| 5 | No Op "Radar atualizado" | Fim do caminho de sucesso |
+| 6 | Stop and Error "Falha no pipeline" | Marca a execução como erro no n8n, com o código de saída e as mensagens de erro do pipeline |
 
-Credenciais ficam no cofre de credenciais do n8n: Postgres (connection string do pooler) e token do GitHub com escopo mínimo (fine-grained, só este repositório, permissão de Actions). Antes de exportar o JSON, conferir que não há segredo no arquivo. Prints de execuções bem-sucedidas em `n8n/prints/`.
+O `origem_id` é o id da execução do n8n e fica gravado em `bronze.execucoes`. Isso liga cada execução do n8n à linha correspondente no banco.
 
-### 10.3 GitHub Actions (`.github/workflows/pipeline.yml`)
+### 10.3 Como subir
 
-```yaml
-name: pipeline
-on:
-  workflow_dispatch:
-    inputs:
-      modo:
-        description: "completo ou incremental"
-        required: true
-        default: incremental
-      origem_id:
-        description: "id da execução no n8n"
-        required: false
-concurrency:
-  group: pipeline
-  cancel-in-progress: false
-jobs:
-  executar:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-      - run: pip install -r requirements.txt
-      - run: >
-          python src/pipeline.py
-          --modo ${{ inputs.modo }}
-          --origem github_actions
-          --origem-id "${{ inputs.origem_id }}"
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+Na raiz do repositório, com o Docker Desktop aberto e o `.env` apontando para o **pooler** do Supabase (§4.4):
+
+```bash
+docker compose -f n8n/docker-compose.yml up -d --build
 ```
+
+1. Abrir `http://localhost:5678` e criar o usuário dono da instância (fica só no volume local).
+2. Menu do workflow > *Import from File* > `n8n/radar_expansao.json`.
+3. *Execute workflow* para testar e tirar o print da execução bem-sucedida (`n8n/prints/`).
+4. Publicar ou ativar o workflow para o agendamento valer.
+
+Operação:
+- **Logs do pipeline:** `docker compose -f n8n/docker-compose.yml logs -f pipeline`.
+- **Mudou dependência:** rodar o mesmo `up -d --build`.
+- **Agendamento:** só dispara com a máquina ligada e o Docker Desktop aberto. Os dois serviços têm `restart: unless-stopped` e sobem junto com o Docker.
+
+Alternativa descartada: GitHub Actions disparado pelo n8n (versão 0.1 deste spec). Ela volta a fazer sentido se o projeto precisar rodar sem a máquina local ligada.
 
 ---
 
 ## 11. Dashboard (Streamlit)
 
-Arquivo principal: `src/app/streamlit_app.py`. Lê **somente** tabelas da gold, com o usuário de leitura, e usa `st.cache_data(ttl=3600)`.
+Lê **somente** tabelas da gold, com o usuário `leitor_dashboard`. Multipágina com `st.navigation`; gráficos em Plotly.
+
+### 11.1 Estrutura (`src/app/`)
+
+| Arquivo | Papel |
+|---|---|
+| `streamlit_app.py` | Ponto de entrada: configuração da página, navegação e barra lateral com a data da última atualização |
+| `consultas.py` | Conexão (`st.connection("radar", type="sql")`) e as seis consultas à gold, com cache de 1 hora (`ttl="1h"`) |
+| `formatacao.py` | Números no padrão brasileiro (`1.234,5`), reais compactos (`R$ 2,3 bi`), mês/ano (`nov/2026`) |
+| `graficos.py` | Figuras Plotly com a paleta do projeto (seção 11.3) |
+| `paginas/ranking.py` · `municipio.py` · `macro.py` · `metodologia.py` | Uma página cada (seção 11.2) |
+| `requirements.txt` | Dependências do dashboard no Streamlit Cloud (seção 11.4) |
+
+Configuração na raiz: `.streamlit/config.toml` (tema) e `.streamlit/secrets.toml.example` (modelo, sem senha).
+
+Conexão: o app procura a URL em `[connections.radar] url` (secrets do Streamlit) e, se não achar, em `DATABASE_URL_LEITURA` do `.env`. Uma URL `postgresql://` vira `postgresql+psycopg://`, como no pipeline. Sem nenhuma das duas, a página mostra uma mensagem de configuração e para, sem traceback. Colunas `numeric` chegam como `Decimal` e são convertidas para `float`.
+
+### 11.2 Páginas
 
 | Página | Conteúdo | Perguntas |
 |---|---|---|
-| **Ranking** (início) | Frase-resumo no topo (*"Em MG, as 3 cidades prioritárias são…"* + leitura macro); filtros de recorte (UF/Brasil), região e UF; tabela do top N; gráfico de barras empilhadas com a contribuição de cada critério na nota final; botão de download CSV | P1, P2, P5 |
-| **Município** | Busca por nome; cartões de população, PIB, PIB per capita e crescimento; comparação com o estado; notas por critério | P3, P4 |
-| **Cenário macro** | Linhas de Selic, dólar e IPCA 12m; cartões com os três sinais e a leitura geral | P6–P9 |
-| **Metodologia** | Critérios, pesos e filtros (lidos de `gold.ranking_criterios` e `gold.parametros`), fontes, limitações e data da última atualização | RF06 |
+| **Ranking** (início) | Filtros numa linha: recorte (Por estado/Brasil), região, estado e tamanho da lista (padrão `top_n` de `gold.parametros`). Frase-resposta: *"Em MG, as cidades prioritárias são A, B e C"* + quantidade de elegíveis + leitura macro do último mês. Barras empilhadas com a contribuição de cada critério (nota × peso) e a nota final no fim da barra. Tabela com nota final em barra de progresso, indicadores e as quatro notas. Download da lista curta em CSV (`;` e vírgula decimal, abre direto no Excel). No recorte Brasil sem filtros: quantas das 100 primeiras ficam em cada região | P1, P2, P5 |
+| **Município** | Busca por nome (padrão: 1º do ranking nacional). Cartões: população, PIB, PIB per capita com a diferença para a média da UF, crescimento pelo Censo, crescimento recente (informativo) e CAGR do PIB. Posição na UF e no Brasil e barras com as quatro notas; se estiver fora do ranking, o motivo (porte, capital ou dado faltante). Abas com as cidades de 50–500 mil acima da média do estado e as que mais cresceram | P3, P4 |
+| **Cenário macro** | Faixa com a leitura geral e os três sinais (cor + ícone + texto). Cartões de Selic, dólar e IPCA 12m com a variação que gera cada sinal (seta vermelha = desfavorável). Três gráficos de linha separados, um eixo cada, com período de 12 meses, 3 anos ou desde 2020. Tabela mês a mês e explicação dos limiares | P6–P9 |
+| **Metodologia** | Filtros e critérios com peso, indicador e justificativa (lidos de `gold.parametros` e `gold.ranking_criterios`), cálculo com o exemplo do PRD (74,0), fontes, limitações e data do último cálculo | RF06 |
 
 Meta de usabilidade: o diretor entende quais cidades priorizar e por quê em até 30 segundos na página inicial.
 
-Deploy: Streamlit Community Cloud apontando para `src/app/streamlit_app.py`; segredo `DATABASE_URL_LEITURA` configurado no painel do Streamlit (nunca no repositório).
+### 11.3 Visual
+
+- Cores dos critérios em ordem fixa, iguais em todos os gráficos: renda azul `#257de0`, mercado laranja `#f47230`, crescimento verde-água `#00b894`, dinamismo amarelo `#f2a600` (no tema escuro, os passos `#338ced`, `#e76624`, `#00a888`, `#d28e05`). Uma série só usa o azul.
+- Tema claro e escuro seguem o sistema de quem abre (`[theme.light]` e `[theme.dark]` no `config.toml`); textos, grade e eixos ficam com o tema do Streamlit.
+- Barras com cantos de 4 px e 2 px de espaço entre segmentos; linhas de 2 px; tooltip em todos os gráficos; nunca dois eixos Y no mesmo gráfico.
+- Legenda sempre que houver mais de uma série; toda informação de um gráfico também aparece numa tabela.
+- Verde, amarelo e vermelho ficam reservados para os sinais do termômetro e sempre vêm com ícone e texto.
+
+### 11.4 Deploy (Streamlit Community Cloud)
+
+| Campo | Valor |
+|---|---|
+| Repositório / branch | o do projeto / `main` |
+| Main file path | `src/app/streamlit_app.py` |
+| Python | 3.12 (em *Advanced settings*) |
+| Secrets | bloco `[connections.radar]` com a URL do `leitor_dashboard` pelo *Session pooler* (modelo em `.streamlit/secrets.toml.example`) |
+
+O Cloud procura o arquivo de dependências primeiro na pasta do arquivo principal: usa `src/app/requirements.txt`, não o `uv.lock` da raiz (que traz também as dependências do pipeline). O `config.toml` precisa ficar na raiz do repositório, mesmo com o app em `src/app/`. O link público entra no README.
 
 ---
 
@@ -668,9 +697,8 @@ Deploy: Streamlit Community Cloud apontando para `src/app/streamlit_app.py`; seg
 | Ambiente | Onde ficam os segredos |
 |---|---|
 | Local | `.env` (no `.gitignore`); modelo em `.env.example` só com placeholders |
-| GitHub Actions | Repository secrets: `DATABASE_URL` |
-| n8n | Credentials: Postgres e token do GitHub |
-| Streamlit Cloud | Secrets: `DATABASE_URL_LEITURA` |
+| n8n (Docker) | Nenhuma credencial: o n8n só chama o executor pela rede interna. O executor lê o `.env` do projeto montado (somente leitura) |
+| Streamlit Cloud | *App settings > Secrets*: `[connections.radar]` com `url` do `leitor_dashboard` (pooler). Localmente o app também lê `DATABASE_URL_LEITURA` do `.env` |
 
 `.env.example`:
 
@@ -704,7 +732,7 @@ Banco:
 ```bash
 git clone https://github.com/<usuario>/radar-expansao.git
 cd radar-expansao
-uv sync                                      # cria o .venv com as dependências do uv.lock
+uv sync                                      # cria o .venv com as dependências do uv.lock (inclui o grupo dev)
 cp .env.example .env                         # preencher as connection strings
 
 uv run src/db.py --criar-estrutura           # executa sql/ddl/ e depois sql/seeds/
@@ -712,7 +740,7 @@ uv run src/pipeline.py --modo completo       # primeira carga: bronze + silver +
 uv run src/pipeline.py                       # dia a dia: bronze incremental + silver + gold
 uv run src/pipeline.py --camadas silver,gold # recalcula silver e gold sem chamar as APIs
 uv run src/pipeline.py --camadas gold        # só a gold, a partir da silver existente
-uv run streamlit run src/app/streamlit_app.py
+uv run streamlit run src/app/streamlit_app.py  # dashboard em http://localhost:8501
 
 uv run pytest                                # testes
 ```
@@ -736,6 +764,8 @@ Opções do `src/pipeline.py`:
 | `tests/test_cliente_http.py` (a fazer) | Repetição com espera em timeout e 5xx (com `requests` simulado) |
 | `tests/test_regras_gold.py` (a fazer) | Nota final do exemplo do PRD (74,0) e desempate por população |
 
+O dashboard foi testado com o `AppTest` do Streamlit (as quatro páginas, os filtros e os casos de borda da ficha do município: fora da faixa, capital, sem PIB) e conferido visualmente nos temas claro e escuro, conectado com um papel equivalente ao `leitor_dashboard`.
+
 A gold foi conferida contra um recálculo independente em pandas, sobre uma silver sintética com casos de borda (capital dentro da faixa, UF com um único elegível, UF sem elegíveis, município sem PIB): ranking, notas, PIB per capita, CAGR e sinais macro idênticos (diferença máxima de 0,01 por arredondamento).
 
 `tests/conftest.py` coloca `src/` no caminho de importação.
@@ -752,7 +782,7 @@ Os testes não chamam as APIs reais nem o banco de produção.
 | D2 | Fatos em formato longo + `dim_indicador` | Novo indicador entra sem mudar o DDL; o código de origem fica documentado no banco. |
 | D3 | Crescimento populacional pelo Censo (4709), não pela série 6579 | A série de estimativas mudou de base em 2022; a janela pós-Censo tem só 2 anos de projeção. |
 | D4 | Notas por percentil dentro do recorte | Robusto a valores extremos de PIB per capita, fácil de explicar e dispensa deflacionar o PIB. |
-| D5 | n8n orquestra, GitHub Actions executa | Mesmo código em execução manual e agendada; funciona com n8n Cloud ou self-hosted. |
+| D5 | n8n em Docker chama um executor HTTP no mesmo compose (substitui o GitHub Actions da v0.1) | Roda na máquina local, como pede o projeto; mantém a imagem oficial do n8n intacta e o Execute Command desligado; o mesmo `src/pipeline.py` roda manual ou agendado. |
 | D6 | Gold como tabelas recalculadas a cada execução, numa transação | Volume pequeno; o dashboard lê tabelas prontas e nunca vê um estado intermediário. |
 | D7 | Bronze append-only com deduplicação por hash e bloqueio por trigger | A regra "nunca apagar a bronze" fica garantida pelo banco, não só por convenção. |
 | D8 | Silver reconstruída a cada execução a partir da última resposta de cada URL, com upsert condicionado ao `bronze_id` | Roda sozinha, é idempotente e o volume é pequeno (~65 mil linhas). Evita controlar quais respostas já foram processadas. |
@@ -760,6 +790,8 @@ Os testes não chamam as APIs reais nem o banco de produção.
 | D10 | Incremental do BCB com 7 dias de sobreposição | Nunca pede intervalo vazio (fim de semana, feriado, dado ainda não publicado) e captura revisões; o upsert absorve a repetição. |
 | D11 | Validações da gold dentro da transação, antes do commit | Uma gold inválida nunca chega ao dashboard; a versão anterior continua no ar. |
 | D12 | Desempate pela nota exibida (2 casas) | Evita que resíduos de ponto flutuante decidam a ordem; o diretor vê notas iguais e entende o desempate por população. |
+| D13 | Dashboard com `requirements.txt` próprio em `src/app/`; `streamlit` e `plotly` no grupo `dev` do uv | O Cloud instala só o que o app usa (sem `requests` e afins do pipeline); localmente o `uv run` já traz o grupo `dev`, e o executor do n8n (`uv sync --no-dev`) continua sem o Streamlit. |
+| D14 | Contribuição de cada critério em barras empilhadas, não em radar | Barras somam até a nota final e se comparam numa régua comum; gráfico de radar distorce áreas e é mais difícil de ler em 30 segundos. |
 
 ---
 
@@ -770,3 +802,5 @@ Os testes não chamam as APIs reais nem o banco de produção.
 | 0.1 | 16/12/2026 | Primeira versão |
 | 0.2 | 18/12/2026 | Driver psycopg 3 e `uv`; comandos `python src/...`; achados da exploração da bronze (§4.4); `POP_EST_BR` e `ref_capitais`; silver implementada (§6.2, §7.1); modo incremental com sobreposição no BCB; validações Q1–Q3 |
 | 0.3 | 18/12/2026 | Gold implementada (§6.3, §7.2): três tabelas de consumo, seeds de parâmetros e critérios, validações Q5–Q7 antes do commit, desempate pela nota arredondada, `04_permissoes.sql` condicional; camada `gold` no pipeline |
+| 0.4 | 18/12/2026 | Automação (§10): n8n em Docker Compose na máquina local + executor HTTP do pipeline, no lugar do GitHub Actions; workflow `n8n/radar_expansao.json` |
+| 0.5 | 19/12/2026 | Dashboard implementado (§11): quatro páginas, conexão por `st.connection` com fallback para o `.env`, visual (§11.3) e deploy no Streamlit Community Cloud (§11.4); D13 e D14 |

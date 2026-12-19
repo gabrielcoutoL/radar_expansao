@@ -8,7 +8,7 @@ Este arquivo diz **como** qualquer assistente de IA (Claude, ChatGPT, Cursor, Cl
 
 - **Projeto:** Radar de Expansão — ranking de municípios para uma rede de academias decidir onde abrir novas unidades.
 - **Fontes:** API do IBGE (Localidades e Agregados) e API do Banco Central (SGS).
-- **Arquitetura:** Python → Supabase (PostgreSQL) em camadas `bronze` → `silver` → `gold` → dashboard Streamlit. Atualização semanal: n8n dispara o GitHub Actions.
+- **Arquitetura:** Python → Supabase (PostgreSQL) em camadas `bronze` → `silver` → `gold` → dashboard Streamlit. Atualização semanal: n8n (Docker, na máquina local) dispara o pipeline.
 - **Pergunta principal:** quais são os 10 municípios de cada estado com maior potencial para uma nova academia?
 
 ### Leitura obrigatória antes de qualquer tarefa
@@ -48,19 +48,27 @@ radar-expansao/
 │   │   ├── silver.py          # leitura da bronze e upsert na silver
 │   │   ├── gold.py            # executa sql/gold/ numa transação e valida antes do commit
 │   │   └── qualidade.py       # validações Q1–Q3 e Q8 (silver) e Q5–Q7 (gold)
-│   └── app/                   # Streamlit: streamlit_app.py, pages/, consultas.py
+│   └── app/                   # Streamlit: SÓ lê a gold
+│       ├── streamlit_app.py   # ponto de entrada e navegação
+│       ├── consultas.py       # conexão de leitura e consultas à gold (cache de 1 h)
+│       ├── formatacao.py      # números no padrão brasileiro
+│       ├── graficos.py        # figuras Plotly com a paleta do projeto
+│       ├── paginas/           # ranking, municipio, macro, metodologia
+│       └── requirements.txt   # dependências do app no Streamlit Cloud
 ├── n8n/
+│   ├── docker-compose.yml     # sobe o n8n e o executor do pipeline
+│   ├── executor/              # Dockerfile + servidor.py: endpoint interno que roda src/pipeline.py
 │   ├── radar_expansao.json    # workflow exportado (sem segredos)
 │   └── prints/                # evidências de execuções bem-sucedidas
 ├── tests/
 │   ├── conftest.py            # coloca src/ no caminho de importação
 │   └── test_*.py              # usam trechos reais da bronze como fixtures
 ├── docs/img/                  # prints do dashboard para o README
-├── .github/workflows/
-│   └── pipeline.yml           # executado via workflow_dispatch pelo n8n
 ├── pyproject.toml / uv.lock   # dependências (uv)
-├── requirements.txt           # exportado do uv.lock para Actions e Streamlit Cloud
+├── requirements.txt           # exportado do uv.lock (referência; o Cloud usa src/app/requirements.txt)
+├── .streamlit/                # config.toml (tema) e secrets.toml.example; o secrets.toml real nunca vai pro Git
 ├── .env.example               # só placeholders
+├── .dockerignore              # mantém .env e .venv fora do build do executor
 └── .gitignore
 ```
 
@@ -154,6 +162,7 @@ Estilo de código:
 13. **Nunca alterar arquivos fora do escopo da tarefa** (refatorações "de brinde", reformatação geral).
 14. **Nunca commitar** `.env`, `.streamlit/secrets.toml`, dumps do banco ou dados baixados.
 15. **Nunca afirmar que algo funciona sem ter rodado.** Se não deu para testar, dizer isso.
+16. **Nunca publicar a porta do executor do pipeline nem habilitar o Execute Command no n8n.** O n8n chama o executor só pela rede interna do compose (spec §10.1).
 
 ---
 
@@ -258,4 +267,6 @@ uv run streamlit run src/app/streamlit_app.py   # dashboard local
 uv run pytest                                   # testes
 uv add <pacote>                                 # nova dependência (atualiza pyproject e uv.lock)
 uv export --format requirements-txt --no-hashes -o requirements.txt
+docker compose -f n8n/docker-compose.yml up -d --build   # sobe n8n + executor (http://localhost:5678)
+docker compose -f n8n/docker-compose.yml logs -f pipeline  # acompanha o pipeline disparado pelo n8n
 ```

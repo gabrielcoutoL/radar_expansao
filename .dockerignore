@@ -1,0 +1,13 @@
+# Contexto de build do executor (n8n/executor/Dockerfile): só precisa de pyproject.toml,
+# uv.lock e n8n/executor/servidor.py. Nada de segredos nem do .venv do Windows.
+.env
+.env.*
+!.env.example
+.venv/
+.git/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+.streamlit/secrets.toml
+docs/
+*.zip

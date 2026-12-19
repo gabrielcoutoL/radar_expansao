@@ -1,0 +1,39 @@
+C:\WORKSPACE\radar_expansao>docker compose -f n8n/docker-compose.yml logs -f pipeline
+pipeline-1  | 2026-12-19 10:17:45,964 INFO executor | Executor ouvindo na porta 8000 | projeto em /projeto
+pipeline-1  | 2026-12-19 10:18:15,743 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:18:46,268 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:19:16,849 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:19:47,211 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:20:08,838 INFO executor | Iniciando: src/pipeline.py --modo incremental --camadas bronze,silver,gold --origem n8n --origem-id 1
+pipeline-1  | 2026-12-19 10:20:17,580 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:20:48,858 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:20:10,758 INFO pipeline | Execução 951eca2c-fbaf-440c-baa6-0c11a4343f73 iniciada | camadas: bronze, silver, gold | modo: incremental
+pipeline-1  | 2026-12-19 10:20:15,007 INFO ingestao.ibge | Localidades/regioes extraído com 5 linhas
+pipeline-1  | 2026-12-19 10:20:16,129 INFO ingestao.ibge | Localidades/estados extraído com 27 linhas
+pipeline-1  | 2026-12-19 10:20:17,308 INFO ingestao.ibge | Localidades/municipios extraído com 5571 linhas
+pipeline-1  | 2026-12-19 10:20:20,233 INFO pipeline | 27 UFs encontradas; iniciando agregados municipais
+pipeline-1  | 2026-12-19 10:20:21,764 INFO ingestao.ibge | Tabela 6579: 3 períodos a partir de 2024
+pipeline-1  | 2026-12-19 10:20:23,253 INFO ingestao.ibge | Tabela 4709: 1 períodos a partir de 2022
+pipeline-1  | 2026-12-19 10:20:24,649 INFO ingestao.ibge | Tabela 5938: 6 períodos a partir de 2018
+pipeline-1  | 2026-12-19 10:20:26,120 INFO ingestao.ibge | Tabela 7060: 83 períodos a partir de 202001
+pipeline-1  | 2026-12-19 10:20:28,138 INFO ingestao.bcb | SGS 432 | 10/12/2026 a 19/12/2026: 10 registros
+pipeline-1  | 2026-12-19 10:20:29,908 INFO ingestao.bcb | SGS 10813 | 10/12/2026 a 19/12/2026: 7 registros
+pipeline-1  | 2026-12-19 10:20:58,062 INFO executor | Terminou com código 0 em 49.2 s
+pipeline-1  | 2026-12-19 10:20:30,720 INFO pipeline | Bronze: 5 lotes buscados, 2 respostas novas, 356 lotes já carregados (pulados), 0 falhas
+pipeline-1  | 2026-12-19 10:20:35,605 INFO transformacao.silver | Dimensões: 5 regiões, 27 UFs, 5571 municípios
+pipeline-1  | 2026-12-19 10:20:50,926 INFO transformacao.silver | Fatos IBGE: 61273 linhas municipais (1 sem valor), 169 linhas nacionais (11 sem valor)
+pipeline-1  | 2026-12-19 10:20:52,657 INFO transformacao.silver | Fatos BCB: 4293 linhas diárias
+pipeline-1  | 2026-12-19 10:20:53,925 INFO transformacao.qualidade | Q8: macro IPCA_12M 2020-01 a 2020-11: 11 sem valor na fonte
+pipeline-1  | 2026-12-19 10:20:53,925 INFO transformacao.qualidade | Q8: municipal POP_EST 2024: 1 sem valor na fonte
+pipeline-1  | 2026-12-19 10:20:54,332 INFO transformacao.qualidade | Validações da silver OK (Q1, Q2, Q3)
+pipeline-1  | 2026-12-19 10:20:55,406 INFO transformacao.gold | Gold: executado 01_indicadores_municipio.sql
+pipeline-1  | 2026-12-19 10:20:55,716 INFO transformacao.gold | Gold: executado 02_ranking_expansao.sql
+pipeline-1  | 2026-12-19 10:20:56,005 INFO transformacao.gold | Gold: executado 03_contexto_macro.sql
+pipeline-1  | 2026-12-19 10:20:56,620 INFO transformacao.qualidade | Validações da gold OK (Q5, Q6, Q7)
+pipeline-1  | 2026-12-19 10:20:57,033 INFO transformacao.gold | Gold: 5571 municípios, 634 no ranking por UF (25 UFs), 83 meses de contexto macro
+pipeline-1  | 2026-12-19 10:20:57,847 INFO pipeline | Execução 951eca2c-fbaf-440c-baa6-0c11a4343f73 finalizada: sucesso | 5 lotes | 2 respostas novas | 0 falhas de lote | 0 problemas de qualidade
+pipeline-1  |
+pipeline-1  | 2026-12-19 10:20:58,063 INFO executor | 172.19.0.3 "POST /executar HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:21:19,300 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+pipeline-1  | 2026-12-19 10:21:49,747 INFO executor | 127.0.0.1 "GET /saude HTTP/1.1" 200 -
+exit status 130

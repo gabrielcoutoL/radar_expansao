@@ -1,0 +1,16 @@
+# Configuração do Streamlit (vale local e no Streamlit Community Cloud).
+# Fica na raiz do repositório mesmo com o app em src/app/: o Cloud só lê daqui.
+
+# Tema claro e escuro: o app segue a preferência do sistema de quem abre o link
+# (e a pessoa pode trocar no menu ⋮ > Settings). Só a cor de destaque muda.
+[theme.light]
+primaryColor = "#257de0"
+
+[theme.dark]
+primaryColor = "#338ced"
+
+[client]
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false
